@@ -12,21 +12,24 @@ import Testing
 }
 
 @Test func primingAfterIdlePreservesProgressWithoutJumping() {
-    var animation = FoldAnimation()
-    _ = animation.sample(target:1,at:0)
-    let before = animation.sample(target:1,at:0.03)
+    let target = FoldVisualState.at(angle:40,reference:105)
+    var animation = FoldVisualAnimation()
+    _ = animation.sample(target:target,at:0)
+    let before = animation.sample(target:target,at:0.03).progress
     animation.prime(at:5)
-    #expect(animation.sample(target:1,at:5) == before)
-    let after = animation.sample(target:1,at:5.008)
-    #expect(after > before && after < 0.7)
+    #expect(animation.sample(target:target,at:5).progress == before)
+    let after = animation.sample(target:target,at:5.008).progress
+    #expect(after > before && after < target.progress)
 }
 
 @Test func sharedSamplesDoNotSpeedUpTheAnimation() {
-    var oneView = FoldAnimation(), twoViews = FoldAnimation()
-    _ = oneView.sample(target:1,at:0)
-    _ = twoViews.sample(target:1,at:0)
-    let single = oneView.sample(target:1,at:1.0/60)
-    _ = twoViews.sample(target:1,at:1.0/120)
-    let shared = twoViews.sample(target:1,at:1.0/60)
-    #expect(abs(single-shared) < 1e-9)
+    let target = FoldVisualState.at(angle:40,reference:105)
+    var oneView = FoldVisualAnimation(), twoViews = FoldVisualAnimation()
+    _ = oneView.sample(target:target,at:0)
+    _ = twoViews.sample(target:target,at:0)
+    let single = oneView.sample(target:target,at:1.0/60)
+    _ = twoViews.sample(target:target,at:1.0/120)
+    let shared = twoViews.sample(target:target,at:1.0/60)
+    #expect(abs(single.progress-shared.progress) < 1e-9)
+    #expect(abs(single.defocus-shared.defocus) < 1e-9)
 }

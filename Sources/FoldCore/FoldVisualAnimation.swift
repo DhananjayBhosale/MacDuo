@@ -39,7 +39,9 @@ public struct FoldVisualState: Equatable, Sendable {
         if isClear && other.isClear { return true }
         return abs(progress-other.progress) < 1e-7 && abs(defocus-other.defocus) < 1e-7
             && abs(coverage-other.coverage) < 1e-7 && abs(tilt-other.tilt) < 1e-7
-            && abs(referenceAngle-other.referenceAngle) < 1e-7
+            // Degrees, and the renderer passes it through Float: Double(Float(105.3))
+            // is 3e-6 away, so a 1e-7 test would keep a settled preview drawing.
+            && abs(referenceAngle-other.referenceAngle) < 1e-4
     }
 }
 

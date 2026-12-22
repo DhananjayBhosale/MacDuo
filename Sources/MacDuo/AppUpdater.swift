@@ -6,13 +6,19 @@ import FoldCore
 @MainActor final class AppUpdater: ObservableObject {
     @Published private(set) var isBusy = false
     @Published private(set) var buttonTitle = L10n.text("Check for updates")
+    /// Download and check progress for the footer, while an update installs.
+    @Published private(set) var progress: String?
+    @Published private(set) var canCancel = false
+    private var task: Task<Void,Never>?
     private let releases = URL(string:"https://github.com/DhananjayBhosale/MacDuo/releases/latest")!
+
+    func cancelUpdate() { task?.cancel() }
 
     func checkForUpdates() {
         guard !isBusy else { return }
         isBusy = true;buttonTitle = L10n.text("Checking…")
-        Task {
-            defer { isBusy = false;buttonTitle = L10n.text("Check for updates") }
+        task = Task {
+            defer { isBusy = false;buttonTitle = L10n.text("Check for updates");progress = nil;canCancel = false;task = nil }
             do {
                 guard let update = try await Self.findUpdate() else {
                     show(L10n.text("You’re up to date"),message:L10n.format("Mac Duo %@ is the latest stable release.",Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""))
@@ -20,7 +26,7 @@ import FoldCore
                 }
                 let alert = NSAlert()
                 alert.messageText = L10n.format("Mac Duo %@ is available",update.tag)
-                alert.informativeText = L10n.text("Download, verify, and install the update, then reopen Mac Duo. Your settings will be kept. macOS may ask you to allow the updated app or Screen Recording again.")
+                alert.informativeText = L10n.text("Download and check the update for corruption, then install it and reopen Mac Duo. Your settings will be kept. macOS may ask you to allow the updated app or Screen Recording again.")
                 alert.addButton(withTitle:L10n.text("Install & Relaunch"))
                 alert.addButton(withTitle:L10n.text("Later"))
                 alert.addButton(withTitle:L10n.text("View release"))
@@ -29,12 +35,25 @@ import FoldCore
                 case .alertFirstButtonReturn:
                     buttonTitle = L10n.text("Updating…")
                     let destination = try UpdateInstallation.installLocation()
-                    let archive = try await UpdateDownload.fetch(update.archive,maximum:ReleaseUpdate.maximumArchiveBytes)
+                    canCancel = true
+                    let total = Double(update.archiveSize)/1_000_000
+                    let tag = update.tag
+                    progress = L10n.format("Downloading Mac Duo %@… %.1f of %.1f MB",tag,0.0,total)
+                    let archive = try await UpdateDownload.fetch(update.archive,maximum:ReleaseUpdate.maximumArchiveBytes) { received in
+                        Task { @MainActor in
+                            guard self.canCancel else { return }
+                            self.progress = L10n.format("Downloading Mac Duo %@… %.1f of %.1f MB",tag,Double(received)/1_000_000,total)
+                        }
+                    }
                     guard archive.count == update.archiveSize else { throw UpdateError.invalid("The installer download was incomplete. Please try again.") }
                     let checksums = try await UpdateDownload.fetch(update.checksums,maximum:16_384)
+                    progress = L10n.text("Checking the update…")
                     let job = try await Task.detached(priority:.utility) {
                         try UpdateInstallation.prepare(archive:archive,checksums:checksums,update:update,destination:destination)
                     }.value
+                    // Cancelled while checking: discard the prepared job instead of installing it.
+                    if Task.isCancelled { UpdateInstallation.discard(job);throw CancellationError() }
+                    canCancel = false
                     // A detached helper waits for our normal shutdown before touching the bundle.
                     try await UpdateInstallation.startHelper(job)
                     NSApp.terminate(nil)
@@ -42,6 +61,7 @@ import FoldCore
                 default: break
                 }
             } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
                 let alert = NSAlert()
                 alert.messageText = L10n.text("Mac Duo could not update")
                 alert.informativeText = L10n.text(error.localizedDescription)
@@ -66,22 +86,42 @@ import FoldCore
 /// Reject untrusted redirects and enforce the byte limit while receiving, not afterwards.
 private final class UpdateDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let maximum: Int
+    private let report: (@Sendable (Int) -> Void)?
+    private var reportedTenths = -1
     private var received = Data()
     private var completion: CheckedContinuation<Data, Error>?
     private var failure: Error?
     private var session: URLSession?
-    init(maximum: Int) { self.maximum = maximum }
+    private let lock = NSLock()
+    init(maximum: Int, report: (@Sendable (Int) -> Void)?) { self.maximum = maximum;self.report = report }
 
-    static func fetch(_ url: URL, maximum: Int) async throws -> Data {
-        let download = UpdateDownload(maximum:maximum)
+    /// `report` receives the bytes so far, about every 0.1 MB. Cancelling the
+    /// calling task cancels the transfer.
+    static func fetch(_ url: URL, maximum: Int, report: (@Sendable (Int) -> Void)? = nil) async throws -> Data {
+        let download = UpdateDownload(maximum:maximum,report:report)
+        return try await withTaskCancellationHandler {
+            try await download.start(url)
+        } onCancel: {
+            download.cancel()
+        }
+    }
+
+    private func cancel() {
+        lock.lock();let session = self.session;lock.unlock()
+        session?.invalidateAndCancel()
+    }
+
+    private func start(_ url: URL) async throws -> Data {
+        let download = self
         return try await withCheckedThrowingContinuation { continuation in
+            if Task.isCancelled { continuation.resume(throwing:CancellationError());return }
             download.completion = continuation
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 30
             configuration.timeoutIntervalForResource = 180
             configuration.urlCache = nil;configuration.httpCookieStorage = nil
             let session = URLSession(configuration:configuration,delegate:download,delegateQueue:nil)
-            download.session = session
+            download.lock.lock();download.session = session;download.lock.unlock()
             var request = URLRequest(url:url)
             request.setValue("MacDuo-Updater",forHTTPHeaderField:"User-Agent")
             request.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
@@ -115,11 +155,14 @@ private final class UpdateDownload: NSObject, URLSessionDataDelegate, @unchecked
             failure = UpdateError.invalid("The update download exceeded its size limit.");dataTask.cancel();return
         }
         received.append(data)
+        let tenths = received.count/100_000
+        if let report, tenths != reportedTenths { reportedTenths = tenths;report(received.count) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error = failure ?? error { completion?.resume(throwing:error) }
         else { completion?.resume(returning:received) }
-        completion = nil;session.invalidateAndCancel();self.session = nil
+        completion = nil;session.invalidateAndCancel()
+        lock.lock();self.session = nil;lock.unlock()
     }
 }
 
@@ -194,6 +237,10 @@ enum UpdateInstallation {
             try? files.removeItem(at:staging);try? files.removeItem(at:folder);throw error
         }
     }
+    fileprivate static func discard(_ job: UpdateJob) {
+        try? FileManager.default.removeItem(atPath:job.staging)
+        try? FileManager.default.removeItem(at:job.folder)
+    }
     @discardableResult fileprivate static func startHelper(_ job: UpdateJob) async throws -> Process {
         let helper = Process()
         helper.executableURL = job.folder.appendingPathComponent("Installer.app/Contents/MacOS/MacDuo")
@@ -254,6 +301,9 @@ enum UpdateInstallation {
             throw UpdateError.invalid("The downloaded app does not support this Mac’s processor.")
         }
         try command("/usr/bin/codesign",["--verify","--deep","--strict",app.path])
+        guard UpdatePublisher.matches(app,reference:Bundle.main.bundleURL) else {
+            throw UpdateError.invalid("The downloaded app is not signed by the publisher of this Mac Duo. Nothing was installed.")
+        }
     }
     private static func readJob(_ token: String) throws -> UpdateJob {
         guard UUID(uuidString:token)?.uuidString == token else { throw UpdateError.invalid("Invalid update handoff.") }
@@ -276,7 +326,8 @@ enum UpdateInstallation {
         let destination = URL(fileURLWithPath:job.destination,isDirectory:true)
         let staging = URL(fileURLWithPath:job.staging,isDirectory:true)
         let candidate = staging.appendingPathComponent("Mac Duo.app",isDirectory:true)
-        let backup = staging.appendingPathComponent("Previous.app",isDirectory:true)
+        // Keep the real app name, so a manual restore from Finder can update again (N-9).
+        let backup = staging.appendingPathComponent("Previous/Mac Duo.app",isDirectory:true)
         let files = FileManager.default
         var installed = false
         defer {
@@ -305,6 +356,7 @@ enum UpdateInstallation {
                   let old = oldInfo?["CFBundleShortVersionString"] as? String, let oldVersion = ReleaseVersion(old), oldVersion < version else {
                 throw UpdateError.invalid("The installed app changed while the update was downloading.")
             }
+            try files.createDirectory(at:backup.deletingLastPathComponent(),withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
             try UpdateReplacement.install(staged:candidate,destination:destination,backup:backup) {
                 let ready = job.folder.appendingPathComponent("ready")
                 try launchWithRecovery(destination,arguments:{ ["--update-ready",token] },ready:ready,identity:job.identity) { error in
@@ -363,7 +415,11 @@ enum UpdateInstallation {
             catch { guard recover(error) else { throw error } }
         }
     }
+    /// The helper runs this on the main thread, before any app object exists.
     private static func showRecovery(error: Error, destination: URL, ready: URL) -> Bool {
+        MainActor.assumeIsolated { showRecoveryDialog(error:error,ready:ready) }
+    }
+    @MainActor private static func showRecoveryDialog(error: Error, ready: URL) -> Bool {
         let app = NSApplication.shared;app.setActivationPolicy(.accessory)
         app.activate(ignoringOtherApps:true)
         while true {
@@ -377,7 +433,7 @@ enum UpdateInstallation {
             // This timer exists only inside this explicit recovery dialog. It recognizes
             // a launch approved in System Settings, then stops immediately with the dialog.
             let timer = Timer(timeInterval:0.5,repeats:true) { _ in
-                if FileManager.default.fileExists(atPath:ready.path) { NSApp.abortModal() }
+                if FileManager.default.fileExists(atPath:ready.path) { MainActor.assumeIsolated { NSApp.abortModal() } }
             }
             timer.tolerance = 0.1;RunLoop.main.add(timer,forMode:.modalPanel)
             let response = alert.runModal();timer.invalidate()
@@ -414,15 +470,23 @@ enum UpdateInstallation {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.arguments = arguments
-        var application: NSRunningApplication?, launchError: Error?, responded = false
-        NSWorkspace.shared.openApplication(at:destination,configuration:configuration) { app, error in
-            DispatchQueue.main.async { application = app;launchError = error;responded = true }
+        final class Launch: @unchecked Sendable {
+            let lock = NSLock()
+            var application: NSRunningApplication?, error: Error?, responded = false
         }
-        let timeout = Date().addingTimeInterval(60)
-        while !responded, Date() < timeout { RunLoop.current.run(until:Date().addingTimeInterval(0.1)) }
+        let launch = Launch()
+        NSWorkspace.shared.openApplication(at:destination,configuration:configuration) { app, error in
+            launch.lock.lock();launch.application = app;launch.error = error;launch.responded = true;launch.lock.unlock()
+        }
+        let launchTimeout = Date().addingTimeInterval(60)
+        func responded() -> Bool { launch.lock.lock();defer { launch.lock.unlock() };return launch.responded }
+        while !responded(), Date() < launchTimeout { RunLoop.current.run(until:Date().addingTimeInterval(0.1)) }
+        launch.lock.lock();let application = launch.application, launchError = launch.error;launch.lock.unlock()
         if let launchError { throw launchError }
         guard let application else { throw UpdateError.invalid(L10n.text("macOS could not open the update. Please install the downloaded app with Finder.")) }
-        while !application.isTerminated, !FileManager.default.fileExists(atPath:ready.path), Date() < timeout {
+        // A launch approved late still gets its full time to signal readiness (N-8).
+        let readyTimeout = Date().addingTimeInterval(30)
+        while !application.isTerminated, !FileManager.default.fileExists(atPath:ready.path), Date() < readyTimeout {
             RunLoop.current.run(until:Date().addingTimeInterval(0.1))
         }
         guard !application.isTerminated, FileManager.default.fileExists(atPath:ready.path) else {
@@ -549,7 +613,7 @@ enum UpdateInstallation {
         } else {
             // Open Anyway can launch the app without our command-line handoff.
             // Recognize only matching pending jobs, once at launch, without network work.
-            let folders = (try? FileManager.default.contentsOfDirectory(at:cache,includingPropertiesForKeys:nil)) ?? []
+            let folders = sweepAbandonedJobs()
             jobs = folders.prefix(16).compactMap { try? readJob($0.lastPathComponent) }
         }
         if !jobs.isEmpty {
@@ -569,8 +633,57 @@ enum UpdateInstallation {
         }
         if CommandLine.arguments.contains("--update-needs-recovery") {
             let alert = NSAlert();alert.messageText = L10n.text("Mac Duo kept your previous app safe")
-            alert.informativeText = L10n.format("A file permission or disk error prevented the update from finishing. Your previous app is at:\n%@\nMove it back to Applications with Finder.",Bundle.main.bundleURL.path)
-            NSApp.activate(ignoringOtherApps:true);alert.runModal()
+            alert.informativeText = L10n.format("A file permission or disk error prevented the update from finishing. Your previous app is at:\n%@\nDrag it into Applications with Finder.",Bundle.main.bundleURL.path)
+            alert.addButton(withTitle:L10n.text("Show in Finder"))
+            alert.addButton(withTitle:L10n.text("OK"))
+            NSApp.activate(ignoringOtherApps:true)
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+            }
         }
+    }
+
+    /// Removes job folders and hidden staging folders that a killed helper left
+    /// behind (C-12), then returns the remaining job folders, newest first.
+    private static func sweepAbandonedJobs() -> [URL] {
+        let files = FileManager.default, now = Date()
+        func created(_ url: URL) -> Date {
+            (try? url.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast
+        }
+        func holdsBackup(_ staging: URL) -> Bool {
+            files.fileExists(atPath:staging.appendingPathComponent("Previous/Mac Duo.app").path)
+                || files.fileExists(atPath:staging.appendingPathComponent("Previous.app").path)
+        }
+        let folders = (try? files.contentsOfDirectory(at:cache,includingPropertiesForKeys:[.creationDateKey])) ?? []
+        var kept: [(url: URL, created: Date)] = []
+        for folder in folders {
+            let date = created(folder)
+            let job = try? readJob(folder.lastPathComponent)
+            let staging = job.map { URL(fileURLWithPath:$0.staging,isDirectory:true) }
+            let remove = UpdateSweep.shouldRemove(age:now.timeIntervalSince(date),
+                parentAlive:job.map { kill($0.parentPID,0) == 0 } ?? false,
+                holdsBackup:staging.map(holdsBackup) ?? false,
+                installedAppExists:job.map { files.fileExists(atPath:$0.destination) } ?? true)
+            if remove {
+                if let staging { try? files.removeItem(at:staging) }
+                try? files.removeItem(at:folder)
+            } else { kept.append((folder,date)) }
+        }
+        // Staging folders whose job folder is already gone.
+        let roots = [URL(fileURLWithPath:"/Applications",isDirectory:true),
+                     files.homeDirectoryForCurrentUser.appendingPathComponent("Applications",isDirectory:true)]
+        for root in roots {
+            for entry in (try? files.contentsOfDirectory(at:root,includingPropertiesForKeys:[.creationDateKey])) ?? [] {
+                let name = entry.lastPathComponent
+                guard name.hasPrefix(".MacDuo-update-"), let token = UUID(uuidString:String(name.dropFirst(15))),
+                      !files.fileExists(atPath:cache.appendingPathComponent(token.uuidString).path) else { continue }
+                if UpdateSweep.shouldRemove(age:now.timeIntervalSince(created(entry)),parentAlive:false,
+                                            holdsBackup:holdsBackup(entry),
+                                            installedAppExists:files.fileExists(atPath:root.appendingPathComponent("Mac Duo.app").path)) {
+                    try? files.removeItem(at:entry)
+                }
+            }
+        }
+        return UpdateSweep.newestFirst(kept)
     }
 }

@@ -1,15 +1,31 @@
 import SwiftUI
 import MetalKit
 import FoldCore
+import OSLog
 
 struct MetalPreview: NSViewRepresentable {
     @ObservedObject var model: AppModel
     func makeNSView(context: Context) -> MTKView {
         let view = MTKView()
         guard let device = model.device else { return view }
+        let launchLogger = Logger(subsystem:"local.lidflow.mac",category:"launch")
         do {
+            launchLogger.notice("Creating Metal preview renderer.")
             let renderer = try FoldRenderer(device:device)
-            renderer.fallback = try renderer.makePreviewTexture()
+            launchLogger.notice("Metal preview renderer ready; generating preview artwork.")
+            // Draw the artwork off the main thread; the preview appears when it is ready.
+            DispatchQueue.global(qos:.userInitiated).async { [weak view, weak model] in
+                let artwork = Result { try renderer.makePreviewTexture() }
+                DispatchQueue.main.async {
+                    switch artwork {
+                    case .success(let texture):
+                        renderer.fallback = texture
+                        launchLogger.notice("Preview artwork ready.")
+                        if let view { renderer.wake(view) }
+                    case .failure(let error): model?.status = error.localizedDescription
+                    }
+                }
+            }
             renderer.parameters = { [weak model] in model?.uniforms(preview:true) ?? FoldUniforms() }
             renderer.animatedState = { [weak model] in model?.animatedState(preview:true) }
             renderer.blendsWithDesktop = true
@@ -88,11 +104,7 @@ struct Controls: View {
             }
             .buttonStyle(.plain).disabled(updater.isBusy)
             .accessibilityLabel(updater.buttonTitle).help(updater.buttonTitle)
-            HStack(spacing:6) {
-                Circle().fill(model.sensorAvailable ? accent : .orange).frame(width:6,height:6)
-                Text(model.lidAngle.map { L10n.format("Lid %.0f°",$0) } ?? L10n.text("Looking for sensor"))
-                    .font(.system(size:12,weight:.medium,design:.monospaced))
-            }.padding(.horizontal,12).padding(.vertical,8).background(.primary.opacity(0.055),in:Capsule())
+            LidBadge(readout:model.readout,accent:accent)
             Menu {
                 Picker(L10n.text("Appearance"),selection:$model.appearance) {
                     ForEach(AppAppearance.allCases) { appearance in
@@ -108,6 +120,7 @@ struct Controls: View {
     }
 
     private func preview(width: CGFloat) -> some View {
+            PreviewAccessibility(model:model,readout:model.readout) {
             VStack(spacing:0) {
                 MetalPreview(model:model)
                     .frame(width:width-14,height:(width-14)/1.54)
@@ -119,33 +132,39 @@ struct Controls: View {
                     .padding(7).background(.black,in:UnevenRoundedRectangle(topLeadingRadius:18,topTrailingRadius:18))
                 RoundedRectangle(cornerRadius:3).fill(Color(white:0.34)).frame(height:7).padding(.horizontal,-5)
             }
+            }
         .frame(width:width)
     }
 
     /// Sits in the row the "Controls" heading used to occupy. The reduced stack
     /// spacing keeps the panel exactly as tall as before, so nothing scrolls and
     /// the MacBook and the panel still align at top and bottom.
+    /// Six segments do not fit the column in every language. The pop-up of the
+    /// same height takes over whenever the segmented bar would overflow (N-13).
     private var effectPicker: some View {
-        Picker(L10n.text("Effect"),selection:$model.effect) {
-            ForEach(FoldEffect.allCases) { effect in Text(L10n.text(effect.title)).tag(effect) }
+        ViewThatFits(in:.horizontal) {
+            effectChoices.pickerStyle(.segmented).fixedSize()
+            effectChoices.pickerStyle(.menu)
         }
-        .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+        .labelsHidden().controlSize(.small)
         .font(.system(size:11,weight:.medium))
         .frame(height:19)
         .accessibilityLabel(L10n.text("Effect"))
         .help(L10n.format("Effect: %@ — %@",L10n.text(model.effect.title),L10n.text(model.effect.summary)))
     }
 
+    private var effectChoices: some View {
+        Picker(L10n.text("Effect"),selection:$model.effect) {
+            ForEach(FoldEffect.allCases) { effect in Text(L10n.text(effect.title)).tag(effect) }
+        }
+    }
+
     private var settings: some View {
         VStack(alignment:.leading,spacing:10) {
             effectPicker
-            Toggle(L10n.text("Follow my lid"),isOn:$model.followLid)
+            Toggle(L10n.text("Preview follows my lid"),isOn:$model.followLid)
                 .toggleStyle(.switch).controlSize(.small).font(.system(size:11.5,weight:.medium))
-            slider(L10n.text("Preview angle"),value:Binding(get:{model.followLid ? model.lidAngle ?? model.clearAngle : model.previewAngle},
-                                               set:{model.previewAngle = $0}),range:5...140,
-                   text:model.followLid ? model.lidAngle.map { String(format:"%.0f°",$0) } ?? "—"
-                                        : String(format:"%.0f°",model.previewAngle))
-                .disabled(model.followLid || model.previewPlaying)
+            PreviewAngleRow(model:model,readout:model.readout)
             Divider()
             slider(L10n.text("Clears at"),value:$model.clearAngle,range:60...140,text:String(format:"%.0f°",model.clearAngle))
             VStack(alignment:.leading,spacing:6) {
@@ -170,16 +189,21 @@ struct Controls: View {
             Divider()
             HStack(spacing:8) {
                 Button(model.checkingPermission ? L10n.text("Checking…") : (model.enabled ? L10n.text("Pause Mac Duo") : L10n.text("Enable Mac Duo"))) {
-                    if model.enabled { model.pause() } else { model.enable() }
-                }.disabled(model.checkingPermission).buttonStyle(.borderedProminent).tint(accent)
+                    if model.enabled { model.userPause() } else { model.enable() }
+                }.disabled(model.checkingPermission || (model.sensorMissing && !model.enabled))
+                .buttonStyle(.borderedProminent).tint(accent)
                 Button(model.demoRunning ? L10n.text("Testing…") : L10n.text("Test desktop · 8 sec")) { model.testDesktop() }
-                    .disabled(model.demoRunning || model.checkingPermission)
+                    .disabled(!model.canTestDesktop)
                 Button { model.playPreview() } label: { Image(systemName:"play.fill");Text(L10n.text("Replay")) }
                     .disabled(model.previewPlaying)
-                Text(model.status).font(.system(size:11)).foregroundStyle(.secondary)
-                    .lineLimit(2).help(model.status).frame(maxWidth:.infinity,alignment:.trailing)
+                Text(updater.progress ?? model.status).font(.system(size:11)).foregroundStyle(.secondary)
+                    .lineLimit(2).help(updater.progress ?? model.status).frame(maxWidth:.infinity,alignment:.trailing)
+                if updater.canCancel {
+                    Button(L10n.text("Cancel Update")) { updater.cancelUpdate() }
+                }
                 if !model.hasPermission {
-                    Button { model.openPrivacy() } label:{Image(systemName:"gearshape")}.help(L10n.text("Open Screen Recording settings"))
+                    Button(L10n.text("Fix Screen Access…")) { model.showScreenAccessHelp() }
+                        .help(L10n.text("Open Screen Recording settings"))
                 }
                 Button(L10n.text("Quit")) { NSApp.terminate(nil) }.help(L10n.text("Quit Mac Duo"))
             }
@@ -189,12 +213,12 @@ struct Controls: View {
                 Image(systemName:"escape");Text(L10n.text("to pause"));Text("·");Text(L10n.text("⌃⌥⌘F anywhere"))
                 Spacer()
                 Toggle(L10n.text("Menu bar icon"),isOn:$model.showInMenuBar)
-                    .toggleStyle(.checkbox).controlSize(.mini)
+                    .toggleStyle(.checkbox).controlSize(.small).font(.system(size:11))
                     .help(L10n.text("Show the Mac Duo icon in the menu bar. With it hidden, open Mac Duo from Applications or Spotlight to bring this window back."))
                 Text("·")
                 Toggle(L10n.text("Open at login"),isOn:Binding(get:{model.launchAtLogin},set:{model.setLaunchAtLogin($0)}))
-                    .toggleStyle(.checkbox).controlSize(.mini)
-                    .help(L10n.text("Start Mac Duo when you log in. It opens paused; following begins when you enable it."))
+                    .toggleStyle(.checkbox).controlSize(.small).font(.system(size:11))
+                    .help(L10n.text("Start Mac Duo in the menu bar when you log in, without opening this window. If it was on when you quit, it turns back on."))
                 Text("·")
                 if model.reducedMotion { Text(L10n.text("Reduce Motion on"));Text("·") }
                 Text(L10n.text("On your Mac only")).foregroundStyle(accent.opacity(0.85))
@@ -204,13 +228,65 @@ struct Controls: View {
 
     private func percent(_ x: Double) -> String { String(format:"%.0f%%",x*100) }
     private func slider(_ name:String,value:Binding<Double>,range:ClosedRange<Double>,text:String,step:Double? = nil) -> some View {
-        HStack(spacing:10) {
-            Text(name).font(.system(size:11.5,weight:.medium)).frame(width:84,alignment:.leading)
-            Group {
-                if let step { Slider(value:value,in:range,step:step) }
-                else { Slider(value:value,in:range) }
-            }.accessibilityLabel(name)
-            Text(text).font(.system(size:11.5,design:.monospaced)).foregroundStyle(.secondary).frame(width:36,alignment:.trailing)
+        settingSlider(name,value:value,range:range,text:text,step:step)
+    }
+}
+
+private func settingSlider(_ name:String,value:Binding<Double>,range:ClosedRange<Double>,text:String,step:Double? = nil) -> some View {
+    HStack(spacing:10) {
+        Text(name).font(.system(size:11.5,weight:.medium)).frame(width:84,alignment:.leading)
+        Group {
+            if let step { Slider(value:value,in:range,step:step) }
+            else { Slider(value:value,in:range) }
+        }.accessibilityLabel(name)
+        Text(text).font(.system(size:11.5,design:.monospaced)).foregroundStyle(.secondary).frame(width:36,alignment:.trailing)
+    }
+}
+
+/// Observes only the lid readout, so the 30 Hz angle redraws this badge, not the panel.
+private struct LidBadge: View {
+    @ObservedObject var readout: LidReadout
+    let accent: Color
+    var body: some View {
+        HStack(spacing:6) {
+            Circle().fill(readout.sensorAvailable ? accent : .orange).frame(width:6,height:6)
+            Text(readout.angle.map { L10n.format("Lid %.0f°",$0) } ?? L10n.text("Looking for sensor"))
+                .font(.system(size:12,weight:.medium,design:.monospaced))
+            // Where the next close starts, when a resting angle moved it below "Clears at" (C-35).
+            if let start = readout.effectStart {
+                Text("·").foregroundStyle(.secondary)
+                Text(L10n.format("Starts at %.0f°",start))
+                    .font(.system(size:12,design:.monospaced)).foregroundStyle(.secondary)
+            }
         }
+        .padding(.horizontal,12).padding(.vertical,8).background(.primary.opacity(0.055),in:Capsule())
+        .accessibilityElement(children:.combine)
+    }
+}
+
+private struct PreviewAngleRow: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var readout: LidReadout
+    var body: some View {
+        settingSlider(L10n.text("Preview angle"),value:Binding(get:{model.followLid ? readout.angle ?? model.clearAngle : model.previewAngle},
+                                                              set:{model.previewAngle = $0}),range:5...140,
+                      text:model.followLid ? readout.angle.map { String(format:"%.0f°",$0) } ?? "—"
+                                           : String(format:"%.0f°",model.previewAngle))
+            .disabled(model.followLid || model.previewPlaying)
+    }
+}
+
+/// VoiceOver reads the preview as one element: "Preview, Duo, lid 87°" (C-25).
+private struct PreviewAccessibility<Content: View>: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var readout: LidReadout
+    @ViewBuilder var content: Content
+    var body: some View {
+        let angle = model.followLid ? readout.angle : model.previewAngle
+        content
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(L10n.text("Preview"))
+            .accessibilityValue(angle.map { L10n.format("%@, lid %.0f°",L10n.text(model.effect.title),$0) }
+                                ?? L10n.text(model.effect.title))
     }
 }

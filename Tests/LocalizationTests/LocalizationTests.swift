@@ -32,6 +32,28 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Every literal key the app passes to `L10n` must exist, so no English
+    /// source key silently shows in a translated interface.
+    func testEveryKeyUsedInTheAppIsTranslated() throws {
+        let english = try strings("en")
+        let sources = resources.deletingLastPathComponent()
+        let files = try FileManager.default.contentsOfDirectory(at:sources,includingPropertiesForKeys:nil)
+            .filter { $0.pathExtension == "swift" }
+        let pattern = try NSRegularExpression(pattern:#"L10n\.(?:text|format)\("((?:[^"\\]|\\.)*)""#)
+        var used = Set<String>()
+        for file in files {
+            let source = try String(contentsOf:file,encoding:.utf8)
+            for match in pattern.matches(in:source,range:NSRange(source.startIndex...,in:source)) {
+                let raw = String(source[Range(match.range(at:1),in:source)!])
+                used.insert(raw.replacingOccurrences(of:"\\n",with:"\n").replacingOccurrences(of:"\\\"",with:"\""))
+            }
+        }
+        XCTAssertGreaterThan(used.count,50)
+        for key in used.sorted() where !key.contains("\\(") {
+            XCTAssertNotNil(english[key],"Missing translation key: \(key)")
+        }
+    }
+
     func testResourceBundleAndSourceKeyFallback() {
         XCTAssertEqual(L10n.text("missing.translation.key"),"missing.translation.key")
         XCTAssertFalse(L10n.format("Lid %.0f°",42.0).contains("%"))

@@ -40,7 +40,7 @@ import Testing
 @Test func effectSelectionDoesNotChangeTheAngleContract() {
     for effect in FoldEffect.allCases {
         #expect(effect.shaderIndex <= 5)
-        #expect(FoldMath.progress(angle:105,clearAngle:105) == 0)
-        #expect(FoldMath.progress(angle:5,clearAngle:105) == 1)
+        #expect(FoldVisualState.at(angle: 105, reference: 105).progress == 0)
+        #expect(FoldVisualState.at(angle: 5, reference: 105).progress == 1)
     }
 }

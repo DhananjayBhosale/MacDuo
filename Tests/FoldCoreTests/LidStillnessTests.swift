@@ -17,24 +17,25 @@ import Testing
 
 @Test(arguments: 1...5) func sharedLiveAnimationClearsAtNinetyDegreesAndResumes(seconds: Int) {
     var detector = LidStillness()
-    var animation = FoldAnimation()
-    let moving = FoldMath.progress(angle:90,clearAngle:105)
-    #expect(moving > 0 && moving < 0.1)
+    var animation = FoldVisualAnimation()
+    let moving = FoldVisualState.at(angle:90,reference:105)
+    #expect(moving.progress > 0 && moving.progress < 0.1)
     for tick in 0...((seconds+1)*120) {
         let time = Double(tick)/120
         if tick%4 == 0 { detector.observe(angle:90,at:time,delay:Double(seconds)) }
-        let target = detector.isStill ? 0 : moving
+        let target = detector.isStill ? .clear : moving
         let desktop = animation.sample(target:target,at:time)
         let preview = animation.sample(target:target,at:time)
         #expect(desktop == preview)
-        if time >= 0.4 && time < Double(seconds) { #expect(desktop > moving*0.99) }
-        if time > Double(seconds)+0.5 { #expect(desktop == 0) }
+        if time >= 0.4 && time < Double(seconds) { #expect(desktop.progress > moving.progress*0.99) }
+        if time > Double(seconds)+FoldVisualAnimation.clearDuration+0.05 { #expect(desktop.isClear) }
     }
     let now = Double(seconds+1)
     detector.observe(angle:88,at:now+0.01,delay:Double(seconds))
     #expect(!detector.isStill)
-    let resuming = animation.sample(target:FoldMath.progress(angle:88,clearAngle:105),at:now+0.01)
-    #expect(resuming > 0 && resuming < FoldMath.progress(angle:88,clearAngle:105))
+    let target = FoldVisualState.at(angle:88,reference:105)
+    let resuming = animation.sample(target:target,at:now+0.01)
+    #expect(resuming.progress > 0 && resuming.progress < target.progress)
 }
 
 @Test func movementStartsANewDwellAndResumesFromRest() {

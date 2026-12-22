@@ -48,6 +48,24 @@ swift build
 
 The render check uses generated artwork only; it does not capture the desktop. It verifies all six effects: pixel identity when open/reopened, black closure, opacity, blur, practical geometry, distinct intermediate frames, smooth onset, Reduce Motion, cache freshness and GPU timing. Add `--animation` to export generated closing/reopening frames for every effect. GPU measurements exclude capture and display composition. Physical lid sweeps, sustained energy use and platform lifecycle transitions still need testing on more hardware.
 
+## Feedback after version 0.1.15
+
+An M4 MacBook Air user confirmed that version 0.1.15 preserves the enabled state through clamshell mode ([#8](https://github.com/DhananjayBhosale/MacDuo/issues/8)). The related missing reopening effect ([#13](https://github.com/DhananjayBhosale/MacDuo/issues/13)) has a reproducible motion-state cause: while the built-in display is unavailable, a closed-lid dwell can rebase the reference to 5°, so opening above it stays clear. The unreleased fix keeps dwell/reference state together, resets it while the display or session is unavailable, and starts a fresh dwell when the built-in display returns. It does not enumerate displays per sensor report. Regression tests cover the closed-lid dwell, reopening, fresh-dwell requirement and normal resting-angle behavior. Physical external-monitor confirmation remains pending.
+
+Reopening can animate only after the built-in display is active and capture has a fresh frame; its earliest movement may not be visible. A restored display below the clear angle can show the normal temporary effect until a fresh dwell clears it, as with the existing display-wake reset.
+
+The Intel build now has a community hardware report: [#14](https://github.com/DhananjayBhosale/MacDuo/issues/14) confirms version 0.1.15 on MacBookPro16,1 (2019 16-inch, Intel i9, Radeon Pro 5500M), macOS 26.7. The reporter confirmed the sensor, all six effects, Screen Recording, activation and effect switching. This is user-reported evidence on that specific configuration; other Intel models remain unverified.
+
+The startup failure in [#6](https://github.com/DhananjayBhosale/MacDuo/issues/6) persists on an affected machine in 0.1.15. Finder's generic message does not identify the blocked launch stage. A process sample from the affected machine is needed before a further startup fix can be justified. In Activity Monitor, select Mac Duo while it is unresponsive and choose **Sample Process** from the system diagnostics menu ([Apple's instructions](https://support.apple.com/guide/activity-monitor/actmntr2225/mac)). Share only the Mac Duo report, with personal paths redacted. If the process exits immediately, use its crash report instead.
+
+The unreleased launch logs bracket app-model creation, settings content, Metal preview renderer creation and preview artwork generation. Logs are local to the `local.lidflow.mac` subsystem and include stage names, not desktop content or personal paths. They help narrow the startup stage; they do not establish that the reported launch hang is fixed.
+
+The unreleased update dialog now describes corruption checks in all four languages. Publisher authentication ([#10](https://github.com/DhananjayBhosale/MacDuo/issues/10)) remains pending a durable offline Ed25519 key, backup/recovery plan, pinned public key and release-manifest signing workflow. The existing checks still verify package integrity, not publisher identity.
+
+## Unreleased review fixes
+
+The lid sensor no longer turns Mac Duo off after a short failure. A failed open or a quarter second of failed reads closes the device and retries after 0.25, 1 and 2 seconds, then every 5 seconds. While enabled, Mac Duo keeps following on with the desktop clear and turns off only after 30 seconds without readings. Capture errors restart quietly up to twice a minute; a user stop still pauses. Built-in display availability is tracked while paused as well, so a clamshell dwell never becomes a resting angle. Opening the lid at least 2° past the resting angle raises the reference with it, and at or above **Clears at** the old rest is forgotten, so the next close starts where the lid is. The decision order of each update pass lives in `FollowGate` (FoldCore) with unit tests.
+
 ## Version 0.1.15
 
 Display topology changes are fail-clear and preserve the user's enabled state. A missing or mirrored built-in display stops capture, invalidates the cached ScreenCaptureKit display, and waits for an active unmirrored built-in display before resuming. Stream-stop and in-flight start failures use the same generation-guarded decision so stale failures cannot disable a newly restored display.
@@ -66,7 +84,7 @@ Ghost transforms a fixed keyboard-space viewer into the resting screen plane usi
 
 World-space ray tests cover multiple resting angles and viewing distances. This is still an assumed viewpoint, not head tracking; subjective physical feel needs confirmation on the actual Mac.
 
-The app follows macOS language selection for English, Simplified Chinese, Traditional Chinese and Japanese. `SMAppService.mainApp` provides opt-in launch at login; it does not enable the live effect or request Screen Recording access. The optional menu-bar icon remains enabled by default. Lid HID polling follows the same power-, temperature- and display-aware 30/60/120 Hz cap as motion rendering.
+The app follows macOS language selection for English, Simplified Chinese, Traditional Chinese and Japanese. `SMAppService.mainApp` provides opt-in launch at login. A login launch stays in the menu bar; if Mac Duo was on when it quit, it resumes following only when Screen Recording is already allowed, so it never requests access without a window. The optional menu-bar icon remains enabled by default. Lid HID polling follows the motion rendering cap (60/120 Hz) only while the effect can be on screen; otherwise it reads at 30 Hz while following or while the settings window is visible, and at 4 Hz when nothing watches the lid.
 
 ## Version 0.1.12
 
@@ -84,7 +102,7 @@ The performance work was checked with generated images, resource-retirement/rebu
 
 **Check for Updates** is user initiated. It reads the latest stable release from `DhananjayBhosale/MacDuo` on GitHub. ARM64 installation uses `Mac-Duo-mac.zip`; x86_64 installation uses `Mac-Duo-Intel.zip`; both use `Mac-Duo-SHA256SUMS.txt`, with download, archive and bundle validation before replacement. Keep these stable asset names in future releases. A writable installation folder is required; the updater does not request administrator access or bypass Gatekeeper. User preferences are preserved. Ad-hoc builds can require **Privacy & Security → Open Anyway** approval and reapproving Screen Recording. A helper startup acknowledgment prevents quitting into a failed installer. Relaunch acknowledgment matches the approved bundle identity, version and executable hash, including isolated macOS launch paths. The recovery dialog keeps the verified candidate and previous app safe while offering Open Privacy & Security, Try Opening Again, or Restore Previous. No security prompt is bypassed.
 
-Update checks and downloads use HTTPS to GitHub. SHA-256 detects corrupt or mismatched downloads; an ad-hoc code signature does not prove publisher identity. Trust still depends on the official repository and GitHub HTTPS. There is no background update polling, telemetry or screen upload.
+Update checks and downloads use HTTPS to GitHub. SHA-256 detects corrupt or mismatched downloads. When the running app is signed with a certificate, a replacement must also satisfy its designated requirement; an ad-hoc signature carries no publisher identity, so ad-hoc builds still verify integrity only. Trust still depends on the official repository and GitHub HTTPS. There is no background update polling, telemetry or screen upload.
 
 ## Version 0.1.6 background fix
 

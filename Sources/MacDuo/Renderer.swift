@@ -1,5 +1,6 @@
 import AppKit
 import MetalKit
+import CryptoKit
 import CoreVideo
 import FoldCore
 
@@ -70,7 +71,7 @@ final class FrameStore: @unchecked Sendable {
         return pipelines
     }
     private init(device: MTLDevice) throws {
-        let library = try device.makeLibrary(source:FoldShader.source,options:nil)
+        let library = try Self.precompiledLibrary(device) ?? device.makeLibrary(source:FoldShader.source,options:nil)
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name:"foldVertex")
         descriptor.fragmentFunction = library.makeFunction(name:"foldFragment")
@@ -81,9 +82,20 @@ final class FrameStore: @unchecked Sendable {
         }
         downsample = try device.makeComputePipelineState(function:function)
     }
+
+    /// build.sh precompiles the shader when the Metal toolchain is installed and
+    /// names the library after the source's digest, so a stale file is ignored.
+    /// Without it, the source is compiled at launch as before.
+    private static func precompiledLibrary(_ device: MTLDevice) -> MTLLibrary? {
+        let digest = SHA256.hash(data:Data(FoldShader.source.utf8)).prefix(8).map { String(format:"%02x",$0) }.joined()
+        guard let url = Bundle.main.url(forResource:"FoldShader-\(digest)",withExtension:"metallib"),
+              let library = try? device.makeLibrary(URL:url),
+              ["foldVertex","foldFragment","foldDownsample"].allSatisfy({ library.makeFunction(name:$0) != nil }) else { return nil }
+        return library
+    }
 }
 
-final class FoldRenderer: NSObject, MTKViewDelegate {
+@MainActor final class FoldRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
@@ -177,6 +189,8 @@ final class FoldRenderer: NSObject, MTKViewDelegate {
         }
         importedBuffer = pixelBuffer; importedTexture = cvTexture; importedRevision = revision
         textureImportCount += 1
+        // Let Core Video recycle textures of frames that are no longer referenced.
+        CVMetalTextureCacheFlush(cache,0)
         return cvTexture
     }
 
@@ -231,23 +245,29 @@ final class FoldRenderer: NSObject, MTKViewDelegate {
               let command = queue.makeCommandBuffer() else { return }
         do { try encode(command: command, pass: pass, texture: texture, uniforms: uniforms, sourceRevision:revision) }
         catch { blurredRevision = nil; renderedUniforms = nil; onFailure?(error.localizedDescription); return }
-        let retainedTexture = cvTexture
+        // Core Video buffers stay alive until the GPU is done with them.
+        nonisolated(unsafe) let retained = (pixelBuffer, cvTexture)
         let generation = presentationGeneration
         let reportsPresentation = onPresented != nil && (needsPresentationCallback || reportsEveryPresentation)
-        command.addCompletedHandler { [weak self, inFlight, pixelBuffer, retainedTexture] buffer in
-            withExtendedLifetime((pixelBuffer, retainedTexture)) {}
+        command.addCompletedHandler { [weak self, inFlight] buffer in
+            withExtendedLifetime(retained) {}
             inFlight.signal()
             // Normal successful frames need no UI work after the first reveal.
             // Errors always return to main; synthetic checks retain every callback.
             guard reportsPresentation || buffer.status == .error else { return }
+            let failed = buffer.status == .error, completed = buffer.status == .completed
+            let message = buffer.error?.localizedDescription
+            let gpuMS = max(0, (buffer.gpuEndTime-buffer.gpuStartTime)*1000)
             DispatchQueue.main.async {
-                guard let self, self.presentationGeneration == generation else { return }
-                if buffer.status == .error {
-                    self.blurredRevision = nil; self.renderedUniforms = nil
-                    self.onFailure?(buffer.error?.localizedDescription ?? L10n.text("Metal rendering failed."))
+                MainActor.assumeIsolated {
+                    guard let self, self.presentationGeneration == generation else { return }
+                    if failed {
+                        self.blurredRevision = nil; self.renderedUniforms = nil
+                        self.onFailure?(message ?? L10n.text("Metal rendering failed."))
+                    }
+                    self.lastGPUTimeMS = gpuMS
+                    if completed { self.onPresented?() }
                 }
-                self.lastGPUTimeMS = max(0, (buffer.gpuEndTime-buffer.gpuStartTime)*1000)
-                if buffer.status == .completed { self.onPresented?() }
             }
         }
         command.present(drawable)
@@ -343,7 +363,7 @@ final class FoldRenderer: NSObject, MTKViewDelegate {
         return pixel
     }
 
-    func makePreviewTexture(width: Int = 1440, height: Int = 936) throws -> MTLTexture {
+    nonisolated func makePreviewTexture(width: Int = 1440, height: Int = 936) throws -> MTLTexture {
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: width*4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {

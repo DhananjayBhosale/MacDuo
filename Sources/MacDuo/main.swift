@@ -9,10 +9,16 @@ import OSLog
     private var window: NSWindow!
     private var statusItem: NSStatusItem!
     private var screenObserver: NSObjectProtocol?
+    private var settingsContentReady = false
     private let logger = Logger(subsystem:"local.lidflow.mac",category:"settings")
     private let launchLogger = Logger(subsystem:"local.lidflow.mac",category:"launch")
     func applicationDidFinishLaunching(_ notification: Notification) {
         let launchStartedAt = ProcessInfo.processInfo.systemUptime
+        launchLogger.notice("Application launch callback entered; creating app model.")
+        // A login launch stays in the menu bar: no window and no focus change (C-2).
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let launchedAtLogin = event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword:keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         model = AppModel()
         window = NSWindow(contentRect:NSRect(x:0,y:0,width:940,height:528),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.delegate = self
@@ -41,30 +47,44 @@ import OSLog
         let appMenu = NSMenu()
         let appItem = NSMenuItem();appMenu.addItem(appItem)
         let submenu = NSMenu();submenu.addItem(effectItem());submenu.addItem(appearanceItem());submenu.addItem(updateItem());submenu.addItem(.separator())
+        // The main menu is never shown, but its key equivalents still work.
+        submenu.addItem(withTitle:L10n.text("Close Window"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        submenu.addItem(withTitle:L10n.text("Minimize"),action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
         submenu.addItem(withTitle:L10n.text("Quit Mac Duo"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         appItem.submenu = submenu;NSApp.mainMenu = appMenu
         UpdateInstallation.confirmRelaunch()
         let shellMilliseconds = Int((ProcessInfo.processInfo.systemUptime-launchStartedAt)*1_000)
         launchLogger.notice("Launch shell ready after \(shellMilliseconds,privacy:.public) ms; settings content deferred one main-queue turn.")
-        DispatchQueue.main.async { [weak self] in self?.finishSettingsLaunch(startedAt:launchStartedAt) }
+        if launchedAtLogin {
+            launchLogger.notice("Login launch: staying in the menu bar.")
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.finishSettingsLaunch(startedAt:launchStartedAt) }
+        }
         if let index = CommandLine.arguments.firstIndex(of:"--overlay-check"), index+1 < CommandLine.arguments.count {
             let path = CommandLine.arguments[index+1]
             DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self] in self?.model.checkOverlay(output:path) }
-        }
-        if CommandLine.arguments.contains("--enable") {
+        } else if CommandLine.arguments.contains("--enable") {
             DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self] in self?.model.enable() }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self] in self?.model.resumeFollowingIfItWasOn() }
         }
     }
     private func finishSettingsLaunch(startedAt: TimeInterval) {
+        showSettings()
+        let milliseconds = Int((ProcessInfo.processInfo.systemUptime-startedAt)*1_000)
+        launchLogger.notice("Settings window ready after \(milliseconds,privacy:.public) ms.")
+    }
+    /// The settings content and its Metal preview are built when the window first opens.
+    private func prepareSettingsContent() {
+        guard !settingsContentReady else { return }
+        settingsContentReady = true
+        launchLogger.notice("Creating settings content and Metal preview.")
         let content = NSHostingView(rootView:Controls(model:model,updater:updater))
         // The window owns its size. SwiftUI's ideal content height must never
         // stretch it to the screen edges; every control stays visible beside the preview.
         content.sizingOptions = []
         window.contentView = content
         fitSettingsWindow(center:true)
-        showSettings()
-        let milliseconds = Int((ProcessInfo.processInfo.systemUptime-startedAt)*1_000)
-        launchLogger.notice("Settings window ready after \(milliseconds,privacy:.public) ms.")
     }
     private var floatingBounds: NSRect {
         let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x:0,y:0,width:1024,height:768)
@@ -96,7 +116,10 @@ import OSLog
         let size = NSSize(width:min(940,bounds.width),height:min(550,bounds.height))
         return NSRect(x:bounds.midX-size.width/2,y:bounds.midY-size.height/2,width:size.width,height:size.height)
     }
-    @objc func showSettings() { fitSettingsWindow();NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil);model.wakePreview() }
+    @objc func showSettings() {
+        prepareSettingsContent()
+        fitSettingsWindow();NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil);model.wakePreview()
+    }
     private func updateSettingsLevel() {
         guard let window, let model else { return }
         // Keep controls readable only while the user is actually using them.
@@ -113,20 +136,23 @@ import OSLog
     func windowDidBecomeKey(_ notification: Notification) { updateSettingsLevel() }
     func windowDidResignKey(_ notification: Notification) { window?.level = .normal }
     func windowDidChangeOcclusionState(_ notification: Notification) {
-        if window.occlusionState.contains(.visible) { model.wakePreview() }
+        let visible = window.occlusionState.contains(.visible) && window.isVisible
+        model.settingsVisible = visible
+        if visible { model.wakePreview() }
         else { model.previewView?.isPaused = true }
     }
     func windowWillClose(_ notification:Notification) {
+        model.settingsVisible = false
         model.previewView?.isPaused = true
         model.previewView?.releaseDrawables()
         model.previewRenderer?.releaseTransientResources()
     }
-    @objc func toggleEffect() { if model.enabled { model.pause() } else { model.enable() } }
+    @objc func toggleEffect() { if model.enabled { model.userPause() } else { model.enable() } }
     @objc func testEffect() { model.testDesktop() }
     @objc private func checkForUpdates() { updater.checkForUpdates() }
     private func updateItem() -> NSMenuItem {
         let item = NSMenuItem(title:L10n.text("Check for Updates…"),action:#selector(checkForUpdates),keyEquivalent:"")
-        item.target = self;item.isEnabled = !updater.isBusy
+        item.target = self
         item.image = NSImage(systemSymbolName:"arrow.triangle.2.circlepath",accessibilityDescription:nil)
         return item
     }
@@ -186,7 +212,7 @@ import OSLog
         menu.removeAllItems()
         model.refreshLaunchAtLogin()
         let state = NSMenuItem(title:model.lidAngle.map{L10n.format("Lid angle: %.0f°",$0)} ?? L10n.text("Sensor unavailable"),action:nil,keyEquivalent:"")
-        state.isEnabled = false;menu.addItem(state)
+        menu.addItem(state)
         menu.addItem(.separator())
         let toggle = menu.addItem(withTitle:model.enabled ? L10n.text("Pause Mac Duo") : L10n.text("Enable Mac Duo"),action:#selector(toggleEffect),keyEquivalent:"");toggle.target = self
         let settings = menu.addItem(withTitle:L10n.text("Open Mac Duo…"),action:#selector(showSettings),keyEquivalent:",");settings.target = self
@@ -202,6 +228,16 @@ import OSLog
         login.state = model.launchAtLogin ? .on : .off
         menu.addItem(.separator())
         menu.addItem(withTitle:L10n.text("Quit Mac Duo"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+    }
+    /// Menus validate their items automatically, so `isEnabled` set elsewhere
+    /// would be ignored. Every enabled state is decided here (O-1).
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(checkForUpdates): return !updater.isBusy
+        case #selector(testEffect): return model.canTestDesktop
+        case #selector(toggleEffect): return !model.checkingPermission && (model.enabled || !model.sensorMissing)
+        default: return true
+        }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool { showSettings();return true }

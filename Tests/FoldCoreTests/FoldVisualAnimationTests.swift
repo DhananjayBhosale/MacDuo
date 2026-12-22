@@ -247,3 +247,16 @@ private func trackingAnimation() -> FoldVisualAnimation {
     differentPlane.referenceAngle = .nan
     #expect(animation.sample(target:differentPlane,at:2).isClear)
 }
+
+/// N-6: the renderer rebuilds its target from Float uniforms. A held overlay must
+/// still count as settled so the preview can pause.
+@Test func aFloatRoundTrippedReferenceStillCountsAsSettled() {
+    let state = FoldVisualState.at(angle: 90, reference: 105.3)
+    var roundTripped = state
+    roundTripped.referenceAngle = Double(Float(state.referenceAngle))
+    #expect(roundTripped.referenceAngle != state.referenceAngle)
+    #expect(state.isNear(roundTripped))
+    var moved = state
+    moved.referenceAngle += 0.01
+    #expect(!state.isNear(moved))
+}

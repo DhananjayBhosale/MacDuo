@@ -3,7 +3,7 @@ import ScreenCaptureKit
 import CoreMedia
 import OSLog
 
-final class DesktopCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+@MainActor final class DesktopCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     let frames = FrameStore()
     private let logger = Logger(subsystem:"local.lidflow.mac",category:"capture")
     private var stream: SCStream?
@@ -14,7 +14,7 @@ final class DesktopCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     // This identity belongs to our process, not a window or Space. Keep it when
     // settings are closed or moved offscreen so every new stream excludes us.
     private var ownApplication: SCRunningApplication?
-    var onFailure: ((String) -> Void)?
+    var onFailure: ((Error) -> Void)?
     var onUnavailable: (() -> Void)?
     var onFirstFrame: (() -> Void)?
     var isRunning: Bool { stream != nil || starting }
@@ -62,7 +62,7 @@ final class DesktopCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             let config = SCStreamConfiguration()
             config.width = width; config.height = height
             config.minimumFrameInterval = CMTime(value:1,timescale:Int32(fps))
-            config.queueDepth = 3
+            config.queueDepth = 5 // Headroom for a slow frame on the main-thread renderer.
             config.pixelFormat = kCVPixelFormatType_32BGRA
             config.showsCursor = false
             config.capturesAudio = false
@@ -100,7 +100,7 @@ final class DesktopCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if let previous { Task { try? await previous.stopCapture() } }
     }
 
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of outputType: SCStreamOutputType) {
+    nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of outputType: SCStreamOutputType) {
         guard outputType == .screen, sampleBuffer.isValid else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]]
         guard let rawStatus = attachments?.first?[.status] as? Int, let status = SCFrameStatus(rawValue:rawStatus) else { return }
@@ -110,26 +110,33 @@ final class DesktopCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             // are atomic with stop(), so old callbacks cannot resurrect frames.
             if frames.put(buffer,from:identity) == true {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.stream === stream else { return }
-                    self.logger.notice("First complete live desktop frame received.")
-                    self.onFirstFrame?()
+                    MainActor.assumeIsolated {
+                        guard let self, self.stream.map(ObjectIdentifier.init) == identity else { return }
+                        self.logger.notice("First complete live desktop frame received.")
+                        self.onFirstFrame?()
+                    }
                 }
             }
         } else if status == .blank || status == .suspended || status == .stopped {
             if frames.clear(from:identity) {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.stream === stream else { return }
-                    self.onUnavailable?()
+                    MainActor.assumeIsolated {
+                        guard let self, self.stream.map(ObjectIdentifier.init) == identity else { return }
+                        self.onUnavailable?()
+                    }
                 }
             }
         }
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) {
+    nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let identity = ObjectIdentifier(stream), failure = error as NSError
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.stream === stream else { return }
-            self.stream = nil; self.frames.invalidateStream()
-            self.onFailure?(error.localizedDescription)
+            MainActor.assumeIsolated {
+                guard let self, self.stream.map(ObjectIdentifier.init) == identity else { return }
+                self.stream = nil; self.frames.invalidateStream()
+                self.onFailure?(failure)
+            }
         }
     }
 }

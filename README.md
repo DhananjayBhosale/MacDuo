@@ -10,7 +10,7 @@
 
 ### [↓ Download for Apple silicon](https://github.com/DhananjayBhosale/MacDuo/releases/latest/download/Mac-Duo.dmg)
 
-[Intel preview download](https://github.com/DhananjayBhosale/MacDuo/releases/latest/download/Mac-Duo-Intel.dmg) · Intended for the 2019 16-inch MacBook Pro; physical Intel verification is pending.
+[Intel preview download](https://github.com/DhananjayBhosale/MacDuo/releases/latest/download/Mac-Duo-Intel.dmg) · A user confirmed all six effects on a 2019 16-inch MacBook Pro in [issue #14](https://github.com/DhananjayBhosale/MacDuo/issues/14).
 
 [Website](https://macduo.dhananjaytech.app/) · [All releases & ZIP](https://github.com/DhananjayBhosale/MacDuo/releases) · [Changelog](CHANGELOG.md) · [Build from source](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/DhananjayBhosale/MacDuo/issues)
 
@@ -29,16 +29,16 @@
 
 <p><a href="https://macduo.dhananjaytech.app/#effects"><img src="docs/assets/roll.jpg" alt="Roll effect" width="24%"> <img src="docs/assets/shutter.jpg" alt="Shutter effect" width="24%"> <img src="docs/assets/flex.jpg" alt="Flex effect" width="24%"> <img src="docs/assets/iris.jpg" alt="Iris effect" width="24%"></a></p>
 
-Hold the lid still and the screen clears after **1–5 seconds**—**2 seconds** by default. Live preview, compact floating controls, orange Light/Dark themes, menu-bar access and an opt-in **Open at login** setting are included. Login launches start paused. The menu-bar icon stays visible by default but can be hidden. Close settings or switch desktops: Mac Duo keeps following in the background, without raising its window. Press **Esc** or **⌃⌥⌘F** to pause.
+Hold the lid still and the screen clears after **1–5 seconds**—**2 seconds** by default. Live preview, compact floating controls, orange Light/Dark themes, menu-bar access and an opt-in **Open at login** setting are included. Login launches stay in the menu bar without opening the window, and resume following if Mac Duo was on when it quit. The menu-bar icon stays visible by default but can be hidden. Close settings or switch desktops: Mac Duo keeps following in the background, without raising its window. Press **Esc** or **⌃⌥⌘F** to pause.
 
 ## Install
 
-**Mac Duo 0.1.15 supports macOS 13 Ventura or newer**, with six effects including Ghost. A compatible continuous lid-angle sensor is required. The native Apple-silicon build was tested on an M4 Mac; physical Ventura, clamshell/mirroring and Intel testing are still pending.
+**Mac Duo 0.1.15 supports macOS 13 Ventura or newer**, with six effects including Ghost. A compatible continuous lid-angle sensor is required. The native Apple-silicon build was tested on an M4 Mac. Users have confirmed Intel operation and clamshell enabled-state recovery; the reopening effect with an external monitor and physical Ventura support still need confirmation.
 
 > [!NOTE]
 > **MacBook compatibility · macOS 13+**<br>
 > **Expected to work:** MacBook Air with M2 or newer, and 14-/16-inch MacBook Pro with M1 Pro/Max or newer.<br>
-> **Intel preview:** 2019 16-inch MacBook Pro. This download compiles and packages natively for Intel, but still needs physical hardware verification.<br>
+> **Intel preview:** A user confirmed version 0.1.15 on a 2019 16-inch MacBook Pro (MacBookPro16,1, Intel i9/Radeon Pro 5500M), running macOS 26.7. This report covers the lid sensor, all six effects, Screen Recording, activation and effect switching; other Intel models remain unverified.<br>
 > **Unsupported:** M1 MacBook Air, 13-inch MacBook Pro with M1 or M2, and Intel models that expose only an open/closed clamshell switch.<br>
 > Tested on an M4 MacBook Pro. Mac Duo checks for a compatible lid sensor; external displays are not animated.
 
@@ -47,11 +47,11 @@ Hold the lid still and the screen clears after **1–5 seconds**—**2 seconds**
 3. After trying to open it, go to **System Settings → Privacy & Security**, scroll to **Security**, click **Open Anyway** for **Mac Duo**, then confirm **Open**. [Apple’s instructions](https://support.apple.com/102445).
 4. In Mac Duo, click **Enable Mac Duo** and allow **Screen Recording** when prompted. Reopen the app if macOS asks. Desktop frames stay in memory; nothing is recorded or uploaded.
 
-Try **Replay** first—it works without Screen Recording permission. For manual control, turn off **Follow my lid**. Keep **Clear when the lid is still** enabled for normal use at any angle.
+Try **Replay** first—it works without Screen Recording permission. For manual control, turn off **Preview follows my lid**. Keep **Clear when the lid is still** enabled for normal use at any angle.
 
 <details><summary><strong>Updating or using the ZIP instead</strong></summary>
 
-In Mac Duo, choose **Check for Updates…** from the header or menu bar, then **Install & Relaunch**. The app checks the official GitHub release, selects the native Apple-silicon or Intel ZIP, and verifies the download before replacing itself. Checks run only when you ask. macOS may require **Privacy & Security → Open Anyway** for an update; the recovery dialog lets you retry or restore the previous app. Install the app in a writable Applications folder first.
+In Mac Duo, choose **Check for Updates…** from the header or menu bar, then **Install & Relaunch**. The app checks the official GitHub release, selects the native Apple-silicon or Intel ZIP, and verifies the download, and that it comes from the same publisher as a certificate-signed copy, before replacing itself. Checks run only when you ask. macOS may require **Privacy & Security → Open Anyway** for an update; the recovery dialog lets you retry or restore the previous app. Install the app in a writable Applications folder first.
 
 For a manual update, quit Mac Duo before replacing the app in Applications. For the ZIP, unzip it and move **Mac Duo.app** into Applications, then follow steps 2–4 above. Development signatures may require granting Screen Recording again after an update. If permission appears enabled but capture fails, remove the old Mac Duo entry in Screen Recording settings, add the current app from Applications, and reopen it.
 

@@ -4,7 +4,7 @@ let package = Package(name: "MacDuo", defaultLocalization: "en", platforms: [.ma
     .executable(name: "MacDuo", targets: ["MacDuo"])
 ], targets: [
     .target(name: "FoldCore"),
-    .executableTarget(name: "MacDuo", dependencies: ["FoldCore"], resources: [.process("Resources")], swiftSettings: [.swiftLanguageMode(.v5)]),
+    .executableTarget(name: "MacDuo", dependencies: ["FoldCore"], resources: [.process("Resources")]),
     .testTarget(name: "FoldCoreTests", dependencies: ["FoldCore"]),
     .testTarget(name: "LocalizationTests", dependencies: ["MacDuo"])
 ])

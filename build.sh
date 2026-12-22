@@ -34,6 +34,19 @@ for localization in Sources/MacDuo/Resources/*.lproj; do
   cp "$localization/InfoPlist.strings" "$APP/Contents/Resources/$locale/InfoPlist.strings"
 done
 cp Resources/MacDuoMark.png Resources/MacDuo.icns "$APP/Contents/Resources/"
+# Precompile the Metal shader when the Metal toolchain is installed. The file
+# name carries the source digest; the app compiles the source itself otherwise.
+rm -f "$APP/Contents/Resources/"FoldShader-*.metallib
+SHADER_DIR="$(mktemp -d)"
+sed -n '/static let source = #"""/,/^    """#/p' Sources/MacDuo/Shader.swift | sed '1d;$d' | sed 's/^    //' > "$SHADER_DIR/FoldShader.metal"
+SHADER_DIGEST="$(printf '%s' "$(cat "$SHADER_DIR/FoldShader.metal")" | shasum -a 256 | cut -c1-16)"
+if xcrun -sdk macosx metal -c -mmacosx-version-min=13.0 "$SHADER_DIR/FoldShader.metal" -o "$SHADER_DIR/FoldShader.air" 2>/dev/null \
+   && xcrun -sdk macosx metallib "$SHADER_DIR/FoldShader.air" -o "$APP/Contents/Resources/FoldShader-$SHADER_DIGEST.metallib"; then
+  printf 'Precompiled Metal shader %s.\n' "$SHADER_DIGEST"
+else
+  printf 'Metal toolchain unavailable: the app will compile its shader at launch.\n'
+fi
+rm -rf "$SHADER_DIR"
 cp ATTRIBUTION.md "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

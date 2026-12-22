@@ -221,6 +221,45 @@ enum FoldShader {
     // centre just above the hinge. The aperture is the maximum of the eight edge
     // functions, so coverage has no gaps; blade order only decides the shading,
     // which is what draws the overlapping seams. The desktop itself stays put.
+    struct IrisShape {
+        float aperture, curve, twist, pitch, overhang, soft, shad;
+    };
+
+    // The blade shading at q, and the aperture edge distance in `outside`.
+    static float3 irisBlade(float2 q, IrisShape k, thread float& outside) {
+        const uint blades = 8u;
+        outside = -1e9f;
+        uint owner = 0u, strongest = 0u;
+        bool claimed = false;
+        float ownerEdge = 0.0f;
+        for (uint i=0;i<blades;i++) {
+            float phi = float(i)*k.pitch+k.twist;
+            float along = q.x*cos(phi)+q.y*sin(phi);
+            float across = q.y*cos(phi)-q.x*sin(phi);
+            float edge = along-k.aperture-k.curve*across*across;
+            if (edge > outside) { outside = edge; strongest = i; }
+            if (!claimed && edge >= 0.0f && across >= -k.overhang) {
+                claimed = true; owner = i; ownerEdge = edge;
+            }
+        }
+        if (!claimed) { owner = strongest; ownerEdge = max(outside,0.0f); }
+        float phiOwner = float(owner)*k.pitch+k.twist;
+        float tone = 0.052f+0.040f*(0.5f+0.5f*cos(phiOwner+0.7f));
+        float body = tone*(1.0f-0.35f*smoothstep(0.0f,0.5f,ownerEdge));
+        float seam = 1.0f;
+        if (owner > 0u) {
+            float phiAbove = float(owner-1u)*k.pitch+k.twist;
+            float alongAbove = q.x*cos(phiAbove)+q.y*sin(phiAbove);
+            float acrossAbove = q.y*cos(phiAbove)-q.x*sin(phiAbove);
+            float past = -(acrossAbove+k.overhang);
+            if (alongAbove >= k.aperture && past > 0.0f) {
+                seam = 1.0f-(0.25f+0.45f*k.shad)*exp(-past/(0.010f+0.03f*k.soft));
+            }
+        }
+        float shine = 0.26f*exp(-ownerEdge/(0.0035f+0.012f*k.soft));
+        return float3(body*seam+shine);
+    }
+
     static float4 foldIris(float2 uv, texture2d<float> desktop, texture2d<float> pyramid,
                            sampler s, constant Uniforms& u, float p) {
         float persp = clamp(u.perspective,0.0f,1.0f);
@@ -228,28 +267,28 @@ enum FoldShader {
         float shad = clamp(u.shadow,0.0f,1.0f);
         float aspect = max(u.size.x,1.0f)/max(u.size.y,1.0f);
         float2 q = float2((uv.x-0.5f)*aspect,(1.0f-uv.y)-0.14f);
-        float aperture = 1.32f*pow(1.0f-p,1.3f);
-        float curve = 0.30f*persp;
-        float twist = p*(0.16f+0.22f*persp);
         const uint blades = 8u;
-        float pitch = 2.0f*M_PI_F/float(blades);
-        float overhang = aperture*tan(M_PI_F/float(blades))+0.10f;
+        IrisShape k;
+        k.aperture = 1.32f*pow(1.0f-p,1.3f);
+        k.curve = 0.30f*persp;
+        k.twist = p*(0.16f+0.22f*persp);
+        k.pitch = 2.0f*M_PI_F/float(blades);
+        k.overhang = k.aperture*tan(M_PI_F/float(blades))+0.10f;
+        k.soft = soft; k.shad = shad;
 
-        float outside = -1e9f;
-        uint owner = 0u, strongest = 0u;
-        bool claimed = false;
-        float ownerEdge = 0.0f;
-        for (uint i=0;i<blades;i++) {
-            float phi = float(i)*pitch+twist;
-            float along = q.x*cos(phi)+q.y*sin(phi);
-            float across = q.y*cos(phi)-q.x*sin(phi);
-            float edge = along-aperture-curve*across*across;
-            if (edge > outside) { outside = edge; strongest = i; }
-            if (!claimed && edge >= 0.0f && across >= -overhang) {
-                claimed = true; owner = i; ownerEdge = edge;
-            }
-        }
-        if (!claimed) { owner = strongest; ownerEdge = max(outside,0.0f); }
+        float outside;
+        float3 centre = irisBlade(q,k,outside);
+        // Blade ownership and the cast seams switch in hard steps. Four
+        // rotated-grid samples per pixel smooth every such step, including
+        // the 0/7 junction, without moving any edge (N-19).
+        float px = 1.0f/max(u.size.y,1.0f);
+        float unused;
+        float3 blade = 0.25f*(irisBlade(q+px*float2(-0.375f,-0.125f),k,unused)
+                             +irisBlade(q+px*float2(0.125f,-0.375f),k,unused)
+                             +irisBlade(q+px*float2(0.375f,0.125f),k,unused)
+                             +irisBlade(q+px*float2(-0.125f,0.375f),k,unused));
+        // Far from any edge the samples agree; keep the exact centre value there.
+        if (all(abs(blade-centre) < float3(1e-4f))) blade = centre;
 
         float inside = max(0.0f,-outside);
         // Keep gaining optical depth after the first 15 degrees, rather than
@@ -258,21 +297,7 @@ enum FoldShader {
         float3 color = foldSample(desktop,pyramid,s,uv,rimSigma);
         color *= 1.0f-shad*0.55f*exp(-inside/(0.028f+0.055f*soft));
 
-        float phiOwner = float(owner)*pitch+twist;
-        float tone = 0.052f+0.040f*(0.5f+0.5f*cos(phiOwner+0.7f));
-        float body = tone*(1.0f-0.35f*smoothstep(0.0f,0.5f,ownerEdge));
-        float seam = 1.0f;
-        if (owner > 0u) {
-            float phiAbove = float(owner-1u)*pitch+twist;
-            float alongAbove = q.x*cos(phiAbove)+q.y*sin(phiAbove);
-            float acrossAbove = q.y*cos(phiAbove)-q.x*sin(phiAbove);
-            float past = -(acrossAbove+overhang);
-            if (alongAbove >= aperture && past > 0.0f) {
-                seam = 1.0f-(0.25f+0.45f*shad)*exp(-past/(0.010f+0.03f*soft));
-            }
-        }
-        float shine = 0.26f*exp(-ownerEdge/(0.0035f+0.012f*soft));
-        float3 blade = (body*seam+shine)*(1.0f-smoothstep(0.88f,1.0f,p));
+        blade *= 1.0f-smoothstep(0.88f,1.0f,p);
         float aa = 1.5f/max(u.size.y,1.0f)+soft*0.0035f;
         return float4(min(mix(color,blade,smoothstep(0.0f,aa,outside)),float3(1.0f)),1);
     }

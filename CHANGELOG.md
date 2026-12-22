@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Reset the resting-angle and dwell state while the built-in display is unavailable, asleep or in an inactive session. Reopening after clamshell mode now starts from a fresh reference instead of a closed-lid resting angle ([#13](https://github.com/DhananjayBhosale/MacDuo/issues/13)); affected external-monitor hardware confirmation is pending.
+- Clarify that the in-app update check detects download corruption. Update the text in all four languages.
+- Add startup-stage diagnostics for the unresolved launch hang, covering app-model creation, settings content, the Metal preview renderer and preview artwork. The affected-machine cause remains unconfirmed.
+- Record the community confirmation of all six effects on a 2019 16-inch Intel MacBook Pro running macOS 26.7 ([#14](https://github.com/DhananjayBhosale/MacDuo/issues/14)).
+
 ## 0.1.15 · 21 September 2026
 
 - **Clamshell and mirroring recovery.** When the built-in display becomes unavailable or mirrored, Mac Duo now clears the overlay without switching itself off. Following resumes automatically when an active, unmirrored built-in display returns.

@@ -876,7 +876,7 @@ import FoldCore
         // The user's 90-degree example must already soften content, then return
         // identical pixels when the shared stationary target becomes zero.
         var ninety = FoldUniforms()
-        ninety.progress = Float(FoldMath.progress(angle:90,clearAngle:105))
+        ninety.progress = Float(FoldVisualState.at(angle: 90, reference: 105).progress)
         ninety.perspective = 0.27165042; ninety.shadow = 0; ninety.blur = 0
         let ninetySharp = try render(renderer,checker,testTarget,ninety)
         ninety.blur = 0.65

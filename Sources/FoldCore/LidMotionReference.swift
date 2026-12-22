@@ -19,14 +19,22 @@ public struct LidMotionReference {
 
     public mutating func reset() { self = LidMotionReference() }
 
-    /// Records a new resting angle only on the transition into stillness. A held
-    /// lid reporting one-degree jitter therefore never walks the anchor, and a
-    /// later dwell at any angle replaces it in either direction.
+    /// Records a new resting angle on the transition into stillness, and raises
+    /// it when the lid opens at least two degrees past it. A held lid reporting
+    /// one-degree jitter therefore never walks the anchor, a later dwell at any
+    /// angle replaces it in either direction, and an opening never applies the
+    /// effect because the lid is never below its own reference while it rises.
     public mutating func observe(angle: Double?, isStill: Bool, clearWhenStill: Bool) {
         guard clearWhenStill, let angle, angle.isFinite, (0...180).contains(angle) else {
             reset(); return
         }
         if isStill && !wasStill { restingAngle = angle }
+        else if let resting = restingAngle, angle >= resting+2 {
+            // Opening the lid moves the reference up with it, so the next close
+            // starts where the lid now is. At or above the setting, the setting
+            // is the reference again, as if the old rest had been forgotten.
+            restingAngle = angle
+        }
         wasStill = isStill
     }
 

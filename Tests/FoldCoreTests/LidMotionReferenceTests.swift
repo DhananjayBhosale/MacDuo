@@ -45,14 +45,14 @@ private func move(_ reference: inout LidMotionReference, through angles: [Double
 
     move(&reference, through: [88])
     #expect(reference.reference(clearAngle: saved) == 90)   // Retained until the next dwell.
-    let rebased = FoldMath.progress(angle: 88, clearAngle: reference.reference(clearAngle: saved))
-    let stale = FoldMath.progress(angle: 88, clearAngle: saved)
+    let rebased = FoldVisualState.at(angle: 88, reference: reference.reference(clearAngle: saved)).progress
+    let stale = FoldVisualState.at(angle: 88, reference: saved).progress
     #expect(rebased > 0 && rebased < 0.01)
     #expect(stale > 0.15)
     #expect(rebased < stale/10)
 
     // Continuing to close from the same reference keeps building.
-    let further = FoldMath.progress(angle: 75, clearAngle: reference.reference(clearAngle: saved))
+    let further = FoldVisualState.at(angle: 75, reference: reference.reference(clearAngle: saved)).progress
     #expect(further > rebased)
     #expect(reference.reference(clearAngle: saved) == 90)
 }
@@ -60,12 +60,35 @@ private func move(_ reference: inout LidMotionReference, through angles: [Double
 @Test func openingAboveTheRestingAngleStaysClear() {
     var reference = LidMotionReference()
     hold(&reference, at: 90)
-    move(&reference, through: [92, 96, 104])
-    let live = reference.reference(clearAngle: 128.3)
-    #expect(live == 90)
-    for angle in [90.0, 92, 96, 104, 130, 180] {
-        #expect(FoldMath.progress(angle: angle, clearAngle: live) == 0)
+    for angle in [91.0, 92, 96, 104, 130, 180] {
+        reference.observe(angle: angle, isStill: false, clearWhenStill: true)
+        let live = reference.reference(clearAngle: 128.3)
+        #expect(FoldVisualState.at(angle: angle, reference: live).progress == 0)
     }
+    // Opening to the setting or above forgets the old rest entirely.
+    #expect(reference.reference(clearAngle: 128.3) == 128.3)
+}
+
+/// N-10: rest low, open past the setting, then close again before a new dwell.
+/// The close must start from the setting, not wait until the lid passes the old rest.
+@Test func aCloseAfterOpeningPastTheSettingStartsFromTheSetting() {
+    var reference = LidMotionReference()
+    hold(&reference, at: 65)
+    move(&reference, through: [80, 100, 115])
+    #expect(reference.reference(clearAngle: 105) == 105)
+    move(&reference, through: [95])
+    #expect(FoldVisualState.at(angle: 95, reference: reference.reference(clearAngle: 105)).progress > 0)
+    // A partial opening starts the next close from the highest point reached.
+    var partial = LidMotionReference()
+    hold(&partial, at: 65)
+    move(&partial, through: [75, 90, 85])
+    #expect(partial.reference(clearAngle: 105) == 90)
+    #expect(FoldVisualState.at(angle: 85, reference: partial.reference(clearAngle: 105)).progress > 0)
+    // One-degree jitter above the rest never moves it.
+    var held = LidMotionReference()
+    hold(&held, at: 65)
+    move(&held, through: [66, 65, 66])
+    #expect(held.reference(clearAngle: 105) == 65)
 }
 
 @Test func oneDegreeJitterDoesNotMoveTheAnchor() {
@@ -101,9 +124,9 @@ private func move(_ reference: inout LidMotionReference, through angles: [Double
         #expect(live == min(expected, 128.3))
         // Measured from the live reference, one degree is barely there and
         // further closing keeps building, whatever the rest angle was.
-        let small = FoldMath.progress(angle: live-1, clearAngle: live)
-        let medium = FoldMath.progress(angle: live-5, clearAngle: live)
-        let large = FoldMath.progress(angle: live-15, clearAngle: live)
+        let small = FoldVisualState.at(angle: live-1, reference: live).progress
+        let medium = FoldVisualState.at(angle: live-5, reference: live).progress
+        let large = FoldVisualState.at(angle: live-15, reference: live).progress
         #expect(small < 0.01)
         #expect(small < medium && medium < large)
     }
